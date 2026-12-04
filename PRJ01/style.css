@@ -40,6 +40,7 @@ button:hover:not(:disabled) { background: #194879; }
 /* Search choices and recent cities remain ordinary keyboard-accessible buttons. */
 .recent-section { margin-top: 18px; }
 .recent-cities { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.recent-cities button { max-width: 100%; overflow-wrap: anywhere; text-align: start; }
 .recent-cities button, .secondary-button { color: #24517f; background: #eaf1f9; border: 1px solid #c7d7e8; padding: 7px 12px; font-size: .85rem; }
 .recent-cities button:hover:not(:disabled), .secondary-button:hover { background: #dce8f6; }
 .city-results { list-style: none; margin: 14px 0 0; padding: 0; display: grid; gap: 10px; }
