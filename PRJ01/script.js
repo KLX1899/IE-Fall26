@@ -8,6 +8,8 @@ for (const id of ["search-form", "city-input", "search-button", "message", "resu
 const CACHE_TIME = 30 * 60 * 1000;
 const state = { busy: false, cities: [], city: null, weather: null, cache: null };
 const numberFormat = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 1 });
+state.unit = readStorage("temperature-unit") === "F" ? "F" : "C";
+state.recent = readRecent();
 
 // Treat unavailable storage and broken JSON as a missing saved value.
 function readStorage(key) {
@@ -31,6 +33,68 @@ function writeStorage(key, value) {
 // Both Persian and English searches share the same coordinate-based cache entry.
 function weatherKey(city) {
   return `weather:${city.latitude},${city.longitude}`;
+}
+
+// Restore up to five distinct, valid recent cities in their saved visiting order.
+function readRecent() {
+  const saved = readStorage("recent-cities");
+  const cities = [];
+  const keys = new Set();
+  if (!Array.isArray(saved)) return cities;
+  for (const city of saved) {
+    if (!validCity(city) || keys.has(weatherKey(city))) continue;
+    cities.push(city);
+    keys.add(weatherKey(city));
+    if (cities.length === 5) break;
+  }
+  return cities;
+}
+
+// Move a successfully viewed city to the front, keeping only the latest five.
+function rememberCity(city) {
+  const cities = [{
+    name: city.name,
+    admin1: city.admin1,
+    country: city.country,
+    latitude: city.latitude,
+    longitude: city.longitude
+  }];
+  for (const recent of state.recent) {
+    if (weatherKey(recent) !== weatherKey(city) && cities.length < 5) cities.push(recent);
+  }
+  state.recent = cities;
+  writeStorage("recent-cities", cities);
+  renderRecent();
+}
+
+// Place recent-city buttons directly below the form, including full location labels.
+function renderRecent() {
+  ui["recent-cities"].replaceChildren();
+  for (let i = 0; i < state.recent.length; i++) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.dataset.recent = i;
+    button.textContent = cityLabel(state.recent[i]);
+    button.disabled = state.busy;
+    ui["recent-cities"].append(button);
+  }
+  ui["recent-section"].hidden = state.recent.length === 0;
+}
+
+// Recent cities already contain coordinates, so selecting one skips geocoding.
+async function chooseRecent(event) {
+  const button = event.target.closest("button[data-recent]");
+  if (!button || state.busy) return;
+  const city = state.recent[Number(button.dataset.recent)];
+  setBusy(true);
+  ui["city-input"].value = city.name;
+  try {
+    await loadWeather(city);
+  } catch (error) {
+    showMessage(errorMessage(error), "error");
+  } finally {
+    setBusy(false);
+  }
 }
 
 // Ignore corrupt, incomplete, or future-dated cache entries before using them.
@@ -212,6 +276,7 @@ function showWeather(city, data, savedAt, source) {
   state.weather = data;
   state.cache = { savedAt, source };
   renderWeather();
+  rememberCity(city);
   ui["weather-section"].hidden = false;
 }
 
@@ -262,9 +327,25 @@ function getWeather(code) {
   }
 }
 
-// Keep temperatures isolated from RTL text so negative values and units stay readable.
+// Convert the original Celsius readings locally without rounding the stored data.
 function temperature(value) {
-  return `${numberFormat.format(value)} °C`;
+  const converted = state.unit === "F" ? value * 9 / 5 + 32 : value;
+  return `${numberFormat.format(converted)} °${state.unit}`;
+}
+
+// Describe the next unit action in Persian and expose the selected unit accessibly.
+function renderUnitButton() {
+  ui["unit-button"].textContent = state.unit === "C" ? "نمایش به فارنهایت" : "نمایش به سلسیوس";
+  ui["unit-button"].setAttribute("aria-label", state.unit === "C" ? "یکای فعلی سلسیوس؛ نمایش به فارنهایت" : "یکای فعلی فارنهایت؛ نمایش به سلسیوس");
+}
+
+// Persist the selected unit and redraw every temperature using the existing response.
+function toggleUnit() {
+  state.unit = state.unit === "C" ? "F" : "C";
+  const saved = writeStorage("temperature-unit", state.unit);
+  renderUnitButton();
+  if (state.weather) renderWeather();
+  if (!saved) showMessage("یکا تغییر کرد، اما ذخیرهٔ انتخاب در مرورگر ممکن نشد.", "warning");
 }
 
 // Fill the current card and apply day/night appearance only through its CSS class.
@@ -317,3 +398,7 @@ function renderForecast() {
 
 ui["search-form"].addEventListener("submit", searchCities);
 ui["city-results"].addEventListener("click", chooseCity);
+ui["recent-cities"].addEventListener("click", chooseRecent);
+ui["unit-button"].addEventListener("click", toggleUnit);
+renderRecent();
+renderUnitButton();
