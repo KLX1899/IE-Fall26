@@ -5,8 +5,41 @@ for (const id of ["search-form", "city-input", "search-button", "message", "resu
   ui[id] = document.getElementById(id);
 }
 
-const state = { busy: false, cities: [], city: null, weather: null };
+const CACHE_TIME = 30 * 60 * 1000;
+const state = { busy: false, cities: [], city: null, weather: null, cache: null };
 const numberFormat = new Intl.NumberFormat("fa-IR", { maximumFractionDigits: 1 });
+
+// Treat unavailable storage and broken JSON as a missing saved value.
+function readStorage(key) {
+  try {
+    return JSON.parse(localStorage.getItem(key));
+  } catch {
+    return null;
+  }
+}
+
+// Storage failures must not stop successful weather requests from being displayed.
+function writeStorage(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// Both Persian and English searches share the same coordinate-based cache entry.
+function weatherKey(city) {
+  return `weather:${city.latitude},${city.longitude}`;
+}
+
+// Ignore corrupt, incomplete, or future-dated cache entries before using them.
+function readCache(city) {
+  const cached = readStorage(weatherKey(city));
+  if (!cached || !Number.isFinite(cached.savedAt) || cached.savedAt < 0 ||
+      cached.savedAt > Date.now() || !validWeather(cached.data)) return null;
+  return cached;
+}
 
 // Show validation, progress, and errors inside the page.
 function showMessage(text, kind = "") {
@@ -137,11 +170,17 @@ async function chooseCity(event) {
   }
 }
 
-// Fetch all required current fields and the seven parallel daily arrays.
+// Reuse fresh weather, refresh expired entries, and fall back to this city's stale data.
 async function loadWeather(city) {
   ui["results-section"].hidden = true;
   ui["weather-section"].hidden = true;
   showMessage(`در حال دریافت هوای ${city.name}…`);
+  const cached = readCache(city);
+  if (cached && Date.now() - cached.savedAt < CACHE_TIME) {
+    showWeather(city, cached.data, cached.savedAt, "cache");
+    showMessage(`هوای ${city.name} از حافظهٔ موقت نمایش داده شد.`);
+    return;
+  }
   const url = new URL("https://api.open-meteo.com/v1/forecast");
   url.search = new URLSearchParams({
     latitude: city.latitude,
@@ -153,14 +192,36 @@ async function loadWeather(city) {
     temperature_unit: "celsius",
     wind_speed_unit: "kmh"
   });
-  const data = await getJson(url);
-  if (!validWeather(data)) throw new Error("اطلاعات هوا کامل یا معتبر نیست. دوباره تلاش کنید.");
+  try {
+    const data = await getJson(url);
+    if (!validWeather(data)) throw new Error("اطلاعات هوا کامل یا معتبر نیست. دوباره تلاش کنید.");
+    const savedAt = Date.now();
+    const saved = writeStorage(weatherKey(city), { savedAt, data });
+    showWeather(city, data, savedAt, "network");
+    showMessage(saved ? `هوای ${city.name} نمایش داده شد.` : "هوا نمایش داده شد، اما ذخیره در مرورگر ممکن نشد.", saved ? "" : "warning");
+  } catch (error) {
+    if (!cached) throw error;
+    showWeather(city, cached.data, cached.savedAt, "stale");
+    showMessage(`${errorMessage(error)} دادهٔ قدیمیِ ${city.name} نمایش داده می‌شود.`, "warning");
+  }
+}
+
+// Record the displayed data and source before rendering the current and daily cards.
+function showWeather(city, data, savedAt, source) {
   state.city = city;
   state.weather = data;
+  state.cache = { savedAt, source };
   renderWeather();
-  ui["cache-status"].textContent = "دادهٔ تازه از سرویس هواشناسی";
   ui["weather-section"].hidden = false;
-  showMessage(`هوای ${city.name} نمایش داده شد.`);
+}
+
+// Identify cached and outdated readings and show their age in minutes.
+function renderCacheStatus() {
+  const age = Math.floor((Date.now() - state.cache.savedAt) / 60000);
+  const source = state.cache.source === "stale" ? "دادهٔ قدیمی از حافظهٔ موقت" :
+    state.cache.source === "cache" ? "از حافظهٔ موقت" : "دادهٔ تازه از سرویس هواشناسی";
+  ui["cache-status"].textContent = `${source} · دریافت ${numberFormat.format(age)} دقیقه پیش`;
+  ui["cache-status"].classList.toggle("stale", state.cache.source === "stale");
 }
 
 // Reject missing or unusable readings before they reach the interface or cache.
@@ -219,6 +280,7 @@ function renderWeather() {
   ui["apparent-temperature"].textContent = temperature(current.apparent_temperature);
   ui.humidity.textContent = `${numberFormat.format(current.relative_humidity_2m)}٪`;
   ui["wind-speed"].textContent = `${numberFormat.format(current.wind_speed_10m)} km/h`;
+  renderCacheStatus();
   renderForecast();
 }
 
